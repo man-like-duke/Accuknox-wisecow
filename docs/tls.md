@@ -20,8 +20,8 @@ Let's Encrypt cannot issue certificates for `example.com`-style reserved domains
 ## 2. DNS requirement (mandatory)
 
 - Create an **A record** (or **AAAA** for IPv6) for `HOST` pointing to the external
-  address of the ingress controller's LoadBalancer:
-  `kubectl -n ingress-nginx get svc` (or your controller's namespace).
+  address of Traefik's LoadBalancer:
+  `kubectl -n traefik get svc traefik` (the `EXTERNAL-IP` column).
 - HTTP-01 validation connects to `http://HOST/.well-known/acme-challenge/...` on
   **port 80**. Port 80 must be open to the internet, and DNS must resolve before
   issuance is attempted.
@@ -29,9 +29,17 @@ Let's Encrypt cannot issue certificates for `example.com`-style reserved domains
 
 ## 3. Install prerequisites (cluster admin, one time)
 
-1. An Ingress controller that is **still maintained** (ingress-nginx was retired in
-   March 2026). Its `IngressClass` name must match `ingressClassName` in
-   `k8s/ingress.yaml` and in the ClusterIssuer solvers.
+1. **Traefik** as the Ingress controller, installed with Helm. It provides the
+   `traefik` IngressClass used by `k8s/ingress.yaml` and the ClusterIssuer solvers,
+   plus the Traefik CRDs needed by `k8s/traefik/redirect-https.yaml`:
+
+   ```bash
+   helm repo add traefik https://traefik.github.io/charts
+   helm repo update
+   helm install traefik traefik/traefik --namespace traefik --create-namespace
+   kubectl get ingressclass   # expect "traefik"
+   ```
+
 2. cert-manager (install the CRDs before applying the issuers), following the
    official docs for the version you choose:
    <https://cert-manager.io/docs/installation/>
@@ -42,6 +50,7 @@ Let's Encrypt cannot issue certificates for `example.com`-style reserved domains
 kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/cert-manager/clusterissuer-letsencrypt-staging.yaml
 kubectl apply -f k8s/service.yaml -f k8s/deployment.yaml
+kubectl apply -f k8s/traefik/redirect-https.yaml
 kubectl apply -f k8s/ingress.yaml
 ```
 
@@ -59,8 +68,10 @@ staging has succeeded (step 6).
    signs the CSR.
 5. cert-manager writes `tls.crt` and `tls.key` into `wisecow-tls` and removes the
    temporary solver Ingress.
-6. The controller serves HTTPS with that Secret. HTTP requests are redirected to
-   HTTPS by the controller-specific annotations.
+6. Traefik serves HTTPS on the `websecure` entrypoint with that Secret. Requests
+   to port 80 for the site match `wisecow-http`, which applies the `redirect-https`
+   Middleware (a permanent 308 redirect to HTTPS). Challenge paths are more specific
+   and still reach the solver.
 
 The ACME account key lives in `letsencrypt-*-account-key`, also in the cluster.
 
@@ -98,8 +109,9 @@ Only after staging is `Ready=True`:
 
 - Only the Ingress controller's HTTP-01 solver is configured. DNS-01 is needed for
   wildcard certificates.
-- The HTTP-to-HTTPS redirect annotations are ingress-nginx specific. With another
-  controller, configure its equivalent.
+- The redirect uses Traefik's `Middleware` CRD and the `traefik.ingress.kubernetes.io/*`
+  annotations. Moving to another controller means rewriting those, not just the
+  class name.
 - **Not yet tested** against a real hostname or cluster in this repository. The
   manifests were validated for schema and lint only (see the summary for what was
   and was not run).

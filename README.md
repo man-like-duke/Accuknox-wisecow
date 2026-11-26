@@ -38,6 +38,7 @@ The container image, Kubernetes manifests and pipelines for this assessment.
 | `Dockerfile`, `.dockerignore` | Container image (Debian slim, non-root UID 10001, port 4499) |
 | `k8s/` | Namespace, Deployment, Service, Ingress |
 | `k8s/cert-manager/` | ClusterIssuers for Let's Encrypt (staging and production) |
+| `k8s/traefik/` | Traefik Middleware that redirects HTTP to HTTPS |
 | `.github/workflows/ci.yml` | Build, smoke test, Trivy scan, push to GHCR |
 | `.github/workflows/cd.yml` | Deploy the `sha-<commit>` image after a successful CI run on `main` |
 | `docs/tls.md` | TLS setup runbook: DNS, install order, issuance and renewal |
@@ -104,8 +105,12 @@ uses `ghcr.io/man-like-duke/accuknox-wisecow:latest`, which must exist in GHCR
 kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/cert-manager/clusterissuer-letsencrypt-staging.yaml   # after cert-manager is installed
 kubectl apply -f k8s/service.yaml -f k8s/deployment.yaml
-kubectl apply -f k8s/ingress.yaml                                         # after an ingress controller is installed
+kubectl apply -f k8s/traefik/redirect-https.yaml                          # after Traefik is installed (Helm)
+kubectl apply -f k8s/ingress.yaml                                         # after Traefik is installed (Helm)
 ```
+
+The ingress uses Traefik (`ingressClassName: traefik`). Install it with Helm
+first, as described in `docs/tls.md`.
 
 Apply the production ClusterIssuer only after staging succeeds. See
 `docs/tls.md` for DNS, issuance, verification and renewal.

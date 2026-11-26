@@ -1,18 +1,16 @@
+# Plain HTTP (entrypoint "web") only redirects to HTTPS.
+# cert-manager's HTTP-01 solver creates a more specific Ingress for
+# /.well-known/acme-challenge/, which Traefik routes ahead of this redirect, so
+# certificate issuance keeps working over port 80.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: wisecow
+  name: wisecow-http
   namespace: wisecow
   annotations:
-    # cert-manager reads the "tls" block below and creates a Certificate that
-    # writes its key pair into the wisecow-tls Secret. Defaults to staging so
-    # a misconfiguration does not burn production rate limits. Switch to
-    # letsencrypt-prod only after staging issuance succeeds.
-    cert-manager.io/cluster-issuer: letsencrypt-staging
-    # Controller-specific (ingress-nginx). Redirect plain HTTP to HTTPS.
-    # Other controllers use their own mechanism (e.g. Traefik Middleware).
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    # Format: <namespace>-<Middleware name>@kubernetescrd (see redirect-https.yaml).
+    traefik.ingress.kubernetes.io/router.middlewares: wisecow-redirect-https@kubernetescrd
   labels:
     app.kubernetes.io/name: wisecow
     app.kubernetes.io/instance: wisecow
@@ -20,13 +18,48 @@ metadata:
     app.kubernetes.io/part-of: wisecow
     app.kubernetes.io/managed-by: kubectl
 spec:
-  # Must match an installed, maintained Ingress controller. ingress-nginx
-  # reached end of life in March 2026; choose a supported controller.
-  ingressClassName: nginx
+  # "traefik" is the IngressClass created by the Traefik Helm chart by default.
+  # Confirm with: kubectl get ingressclass
+  ingressClassName: traefik
+  rules:
+    - host: WISECOW_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: wisecow
+                port:
+                  name: http
+---
+# HTTPS (entrypoint "websecure") serves Wisecow with the certificate that
+# cert-manager stores in the wisecow-tls Secret.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wisecow
+  namespace: wisecow
+  annotations:
+    # cert-manager reads the tls block below and issues a certificate into
+    # wisecow-tls. Defaults to staging so a misconfiguration does not consume
+    # production rate limits. Switch to letsencrypt-prod only after staging
+    # issuance succeeds.
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+  labels:
+    app.kubernetes.io/name: wisecow
+    app.kubernetes.io/instance: wisecow
+    app.kubernetes.io/component: web
+    app.kubernetes.io/part-of: wisecow
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  ingressClassName: traefik
   tls:
     - hosts:
-        # Replace WISECOW_HOSTNAME with your public DNS name (must resolve to
-        # the ingress controller). Let's Encrypt cannot issue for example.com.
+        # Replace WISECOW_HOSTNAME with your public DNS name. The name must
+        # resolve to the Traefik LoadBalancer. Let's Encrypt cannot issue for
+        # example.com-style reserved domains.
         - WISECOW_HOSTNAME
       secretName: wisecow-tls
   rules:

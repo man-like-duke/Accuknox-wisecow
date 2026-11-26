@@ -19,5 +19,5 @@ spec:
     solvers:
       - http01:
           ingress:
-            # Must match the Ingress controller class used by wisecow.
-            ingressClassName: nginx
+            # Must match the Traefik IngressClass used by wisecow.
+            ingressClassName: traefik

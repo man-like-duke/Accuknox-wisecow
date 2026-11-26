@@ -39,7 +39,7 @@ jobs:
       # Check out the exact commit that CI built and pushed, not whatever is at
       # the tip of main when this runs.
       - name: Check out the commit CI built
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
@@ -54,7 +54,7 @@ jobs:
           echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}:sha-${HEAD_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Install kubectl
-        uses: azure/setup-kubectl@v4
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
         with:
           version: v1.34.1
 

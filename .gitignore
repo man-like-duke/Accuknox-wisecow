@@ -1,0 +1,26 @@
+# Secrets and credentials
+.env
+.env.*
+*.kubeconfig
+kubeconfig
+.kube/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+id_rsa*
+token.txt
+.docker/
+
+# Runtime artifacts
+response
+*.log
+.cache/
+trivy_envs.txt
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

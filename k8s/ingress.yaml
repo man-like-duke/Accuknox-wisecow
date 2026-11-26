@@ -3,6 +3,16 @@ kind: Ingress
 metadata:
   name: wisecow
   namespace: wisecow
+  annotations:
+    # cert-manager reads the "tls" block below and creates a Certificate that
+    # writes its key pair into the wisecow-tls Secret. Defaults to staging so
+    # a misconfiguration does not burn production rate limits. Switch to
+    # letsencrypt-prod only after staging issuance succeeds.
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+    # Controller-specific (ingress-nginx). Redirect plain HTTP to HTTPS.
+    # Other controllers use their own mechanism (e.g. Traefik Middleware).
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
   labels:
     app.kubernetes.io/name: wisecow
     app.kubernetes.io/instance: wisecow
@@ -10,10 +20,17 @@ metadata:
     app.kubernetes.io/part-of: wisecow
     app.kubernetes.io/managed-by: kubectl
 spec:
-  # Change if your cluster uses a different Ingress controller.
+  # Must match an installed, maintained Ingress controller. ingress-nginx
+  # reached end of life in March 2026; choose a supported controller.
   ingressClassName: nginx
+  tls:
+    - hosts:
+        # Replace WISECOW_HOSTNAME with your public DNS name (must resolve to
+        # the ingress controller). Let's Encrypt cannot issue for example.com.
+        - WISECOW_HOSTNAME
+      secretName: wisecow-tls
   rules:
-    - host: wisecow.example.com
+    - host: WISECOW_HOSTNAME
       http:
         paths:
           - path: /
@@ -23,11 +40,3 @@ spec:
                 name: wisecow
                 port:
                   name: http
-
-  # TLS is intentionally not configured yet. Once a certificate and Secret
-  # exist (e.g. via cert-manager), add:
-  #
-  # tls:
-  #   - hosts:
-  #       - wisecow.example.com
-  #     secretName: wisecow-tls

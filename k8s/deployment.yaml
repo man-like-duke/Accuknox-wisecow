@@ -62,8 +62,9 @@ spec:
 
       containers:
         - name: wisecow
-          # Replace GITHUB_USERNAME with your GitHub account name.
-          image: ghcr.io/GITHUB_USERNAME/wisecow:latest
+          # Published by .github/workflows/ci.yml under the repository name. CD
+          # replaces this tag with the immutable sha-<commit> tag on each deploy.
+          image: ghcr.io/man-like-duke/accuknox-wisecow:latest
           # "latest" must always be re-resolved; use immutable tags/digests in
           # production so rollouts are reproducible.
           imagePullPolicy: Always

@@ -1,2 +1,4 @@
-# Shell scripts must use LF so the shebang works inside Linux containers.
-*.sh text eol=lf
+# Store all text with LF line endings in Git, regardless of the checkout platform.
+# Windows checkouts (core.autocrlf=true) would otherwise introduce CRLF into the
+# shell scripts, Dockerfile and YAML manifests.
+* text=auto eol=lf

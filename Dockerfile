@@ -1,7 +1,9 @@
 # Debian slim is required (not Alpine) because Wisecow depends on the OpenBSD
 # variant of netcat: the script uses `nc -lN <port>`, and BusyBox netcat does
 # not implement -N. fortune/cowsay are also packaged for Debian.
-FROM debian:bookworm-slim
+# Pinned by digest for reproducible builds. Refresh the digest deliberately on
+# a schedule (and rescan), rather than letting the tag drift silently.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # Build-time only; not persisted in the runtime environment.
 ARG DEBIAN_FRONTEND=noninteractive
@@ -20,6 +22,10 @@ ENV PATH="/usr/games:${PATH}"
 #                                         Recommends and must be explicit)
 #   cowsay       -> ASCII cow rendering (pulls perl)
 #   nc           -> TCP listener on 4499 (netcat-openbsd, provides -N)
+# Package versions are intentionally not pinned: Debian removes superseded point
+# releases, which would break rebuilds, and pinning freezes security updates. The
+# base image digest above is the reproducibility control instead.
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         cowsay \
@@ -53,6 +59,9 @@ EXPOSE 4499
 
 # wisecow.sh creates its `response` FIFO in the working directory, so /app must
 # remain writable at runtime (under Kubernetes, mount an emptyDir here).
+# The shell form is deliberate: the probe needs bash builtins (/dev/tcp, [[ ]]),
+# which the exec form cannot provide without an extra shell wrapper anyway.
+# hadolint ignore=DL3025
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4499; printf "GET / HTTP/1.0\r\n\r\n" >&3; IFS= read -r status <&3; [[ $status == "HTTP/1.1 200" ]]'
 

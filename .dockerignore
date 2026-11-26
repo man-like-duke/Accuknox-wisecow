@@ -1,0 +1,17 @@
+# Version control metadata
+.git
+.gitattributes
+.gitignore
+
+# Build and repository metadata (not needed at runtime)
+Dockerfile
+.dockerignore
+LICENSE
+*.md
+
+# Runtime artifact created by wisecow.sh
+response
+
+# Future orchestration / CI files
+.github
+k8s

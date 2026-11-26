@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+# Cancel superseded pull-request runs, but let main-branch runs finish so every
+# commit on main gets its own immutable SHA-tagged image.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Least privilege: read the repository, write packages to GHCR. No other scopes
+# are granted, and no long-lived registry credentials are used.
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build, validate, scan and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          # Keep the GITHUB_TOKEN out of .git/config.
+          persist-credentials: false
+
+      # GHCR requires a lowercase repository path; derive it from the context
+      # instead of hardcoding an owner or image name. The SHA tag is computed
+      # here so later steps reference the exact tag metadata-action creates.
+      - name: Compute image name
+        id: image
+        run: |
+          set -euo pipefail
+          name="${REGISTRY}/${GITHUB_REPOSITORY,,}"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=${name}:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Generate image tags and labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          # sha-<full commit SHA> on every run, plus :latest on the default branch.
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+          labels: |
+            org.opencontainers.image.title=wisecow
+            org.opencontainers.image.description=Cow wisdom web server
+          # Do not let metadata-action auto-add :latest; it is added explicitly
+          # above and only for the default branch.
+          flavor: |
+            latest=false
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          # Load into the local daemon so it can be smoke-tested and scanned
+          # before anything is published.
+          load: true
+          push: false
+          # The docker exporter used by `load` cannot carry provenance
+          # attestations; the image is published later with `docker push`.
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify image does not declare a root user
+        env:
+          IMAGE: ${{ steps.image.outputs.sha_tag }}
+        run: |
+          set -euo pipefail
+          user="$(docker inspect --format '{{.Config.User}}' "${IMAGE}")"
+          echo "Image user: ${user:-<empty>}"
+          case "${user}" in
+            0|0:*|root|"")
+              echo "::error::Image must not run as root"
+              exit 1
+              ;;
+          esac
+
+      - name: Smoke test the container
+        env:
+          IMAGE: ${{ steps.image.outputs.sha_tag }}
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f wisecow-ci >/dev/null 2>&1 || true' EXIT
+
+          # Mirror the Kubernetes security posture: read-only rootfs, writable
+          # tmpfs for the FIFO, no capabilities, no privilege escalation.
+          docker run -d --name wisecow-ci \
+            --read-only \
+            --tmpfs /tmp:rw,nosuid,size=16m \
+            -w /tmp \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            -p 127.0.0.1:4499:4499 \
+            "${IMAGE}"
+
+          for ((attempt = 1; attempt <= 30; attempt++)); do
+            if body="$(curl -fsS --max-time 2 http://127.0.0.1:4499/)"; then
+              if [[ "${body}" == *"<pre>"* ]]; then
+                echo "Smoke test passed on attempt ${attempt}"
+
+                uid="$(docker exec wisecow-ci id -u)"
+                if [[ "${uid}" == "0" ]]; then
+                  echo "::error::Container is running as root at runtime"
+                  exit 1
+                fi
+                echo "Runtime uid: ${uid}"
+                exit 0
+              fi
+            fi
+            sleep 1
+          done
+
+          echo "::error::Smoke test failed"
+          docker logs wisecow-ci || true
+          exit 1
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.sha_tag }}
+          scan-type: image
+          format: table
+          severity: HIGH,CRITICAL
+          # Gate only on vulnerabilities that have a fix. The Debian base has
+          # unfixed HIGH/CRITICAL CVEs; they are reported but do not block.
+          ignore-unfixed: true
+          exit-code: '1'
+          timeout: 10m
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image to GHCR
+        if: github.event_name == 'push'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            if [[ -z "${tag}" ]]; then
+              continue
+            fi
+            echo "Pushing ${tag}"
+            docker push "${tag}"
+          done <<< "${TAGS}"

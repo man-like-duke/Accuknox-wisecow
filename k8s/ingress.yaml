@@ -1,0 +1,33 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wisecow
+  namespace: wisecow
+  labels:
+    app.kubernetes.io/name: wisecow
+    app.kubernetes.io/instance: wisecow
+    app.kubernetes.io/component: web
+    app.kubernetes.io/part-of: wisecow
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  # Change if your cluster uses a different Ingress controller.
+  ingressClassName: nginx
+  rules:
+    - host: wisecow.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: wisecow
+                port:
+                  name: http
+
+  # TLS is intentionally not configured yet. Once a certificate and Secret
+  # exist (e.g. via cert-manager), add:
+  #
+  # tls:
+  #   - hosts:
+  #       - wisecow.example.com
+  #     secretName: wisecow-tls

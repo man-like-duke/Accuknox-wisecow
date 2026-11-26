@@ -1,0 +1,139 @@
+name: CD
+
+# Runs only after the CI workflow has finished successfully on a push to main.
+# Pull requests never reach this workflow, so they can never deploy.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+# Least privilege: read the repository only. Registry and cluster access come
+# from the environment secret and the Kubernetes RBAC role, not the token.
+permissions:
+  contents: read
+
+# Never cancel a deployment mid-rollout; queue the next one instead.
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  NAMESPACE: wisecow
+  DEPLOYMENT: wisecow
+
+jobs:
+  deploy:
+    name: Deploy to Kubernetes
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The "production" environment scopes the KUBE_CONFIG secret to this job and
+    # can require manual approval (Settings > Environments).
+    environment: production
+
+    steps:
+      # Check out the exact commit that CI built and pushed, not whatever is at
+      # the tip of main when this runs.
+      - name: Check out the commit CI built
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # Same immutable tag CI pushed: sha-<full commit SHA>. Never :latest.
+      - name: Compute image reference
+        id: image
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}:sha-${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.34.1
+
+      # The kubeconfig is stored base64-encoded in the environment secret
+      # KUBE_CONFIG. It is written to a temporary file with owner-only
+      # permissions and never printed. GitHub masks the secret in logs.
+      - name: Configure cluster access
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KUBE_CONFIG}" ]]; then
+            echo "::error::Secret KUBE_CONFIG is not set in the production environment"
+            exit 1
+          fi
+          umask 077
+          mkdir -p "${RUNNER_TEMP}/kube"
+          printf '%s' "${KUBE_CONFIG}" | base64 -d > "${RUNNER_TEMP}/kube/config"
+          echo "KUBECONFIG=${RUNNER_TEMP}/kube/config" >> "$GITHUB_ENV"
+
+      # Fail early if the credential is over-privileged or cannot do its job.
+      # The deploy identity must be able to manage deployments in the wisecow
+      # namespace only, and must not be cluster-admin.
+      - name: Verify least-privilege RBAC
+        run: |
+          set -euo pipefail
+          kubectl -n "${NAMESPACE}" auth can-i patch deployments.apps
+          kubectl -n "${NAMESPACE}" auth can-i get deployments.apps
+
+          cluster_admin="$(kubectl auth can-i '*' '*' --all-namespaces || true)"
+          if [[ "${cluster_admin}" == "yes" ]]; then
+            echo "::error::Deploy credential has cluster-wide admin rights; refusing to deploy"
+            exit 1
+          fi
+
+          secrets_read="$(kubectl -n "${NAMESPACE}" auth can-i get secrets || true)"
+          if [[ "${secrets_read}" == "yes" ]]; then
+            echo "::error::Deploy credential can read Secrets; narrow the Role"
+            exit 1
+          fi
+
+      # Render the Deployment with the immutable image reference. The rendered
+      # file goes to RUNNER_TEMP so the repository copy is never modified.
+      - name: Render Deployment with commit SHA image
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          set -euo pipefail
+          sed -E "s#^([[:space:]]*image:).*#\1 ${IMAGE}#" k8s/deployment.yaml \
+            > "${RUNNER_TEMP}/deployment.yaml"
+          matches="$(grep -c "image: ${IMAGE}$" "${RUNNER_TEMP}/deployment.yaml" || true)"
+          if [[ "${matches}" != "1" ]]; then
+            echo "::error::Expected exactly one image line in the rendered Deployment"
+            exit 1
+          fi
+          echo "Rendered image: ${IMAGE}"
+
+      - name: Apply Deployment
+        run: |
+          set -euo pipefail
+          kubectl apply -f "${RUNNER_TEMP}/deployment.yaml"
+
+      - name: Wait for rollout to complete
+        id: rollout
+        run: |
+          set -euo pipefail
+          kubectl -n "${NAMESPACE}" rollout status "deployment/${DEPLOYMENT}" --timeout=5m
+
+      # Only roll back when this run's rollout itself failed, so an apply that
+      # never changed the cluster is not reverted by accident.
+      - name: Roll back failed rollout
+        if: failure() && steps.rollout.outcome == 'failure'
+        run: |
+          kubectl -n "${NAMESPACE}" rollout undo "deployment/${DEPLOYMENT}" || true
+          kubectl -n "${NAMESPACE}" rollout status "deployment/${DEPLOYMENT}" --timeout=3m || true
+          echo "::error::Rollout failed; previous revision restored"
+
+      - name: Report deployed image
+        run: |
+          set -euo pipefail
+          kubectl -n "${NAMESPACE}" get deployment "${DEPLOYMENT}" \
+            -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'

@@ -1,0 +1,2 @@
+# Shell scripts must use LF so the shebang works inside Linux containers.
+*.sh text eol=lf
